@@ -1,26 +1,20 @@
 """
-Runs the full prediction for one person: every model they have data for, the ensemble,
-the age-bias correction, and each factor's impact. Kept separate from the API route so it
-can be tested and reused without FastAPI.
+Runs the full prediction for one person with the combined model: one model over every feature,
+with anything the user didn't send left empty. Kept separate from the API route so it can be
+tested and reused without FastAPI.
 """
 import json
 
 import pandas as pd
 
-from app.ml.ensemble import correct_age_bias, effective_weights
+from app.ml.ensemble import correct_age_bias
+from app.ml.features import API_TO_COLUMN, DISPLAY_NAMES, KEY_INPUTS
 from app.ml.model import BioAgeModel
-from app.ml.registry import ARTIFACTS, MODALITIES
+from app.ml.registry import ARTIFACTS, COMBINED
 
 # Display names for every model feature (shown in the app and sent to the LLM)
 FRIENDLY_NAMES = {
-    # biomarker
-    "RIAGENDR": "sex",
-    "PAQ605": "vigorous work activity",
-    "BMXBMI": "BMI",
-    "LBXGLU": "fasting glucose",
-    "DIQ010": "diabetes status",
-    "LBXGLT": "2-hour glucose",
-    "LBXIN": "insulin",
+    **DISPLAY_NAMES,  # the 40 biomarker features, from features.py
     # activity
     "avg_daily_activity": "average daily movement",
     "activity_variability": "day-to-day activity variation",
@@ -33,63 +27,60 @@ FRIENDLY_NAMES = {
 }
 FIXED_TRAITS = {"RIAGENDR"}  # can't be changed, so left out of the factor list
 
-_models = {name: BioAgeModel(name) for name in MODALITIES}
-_ensemble = None
+_model = BioAgeModel(COMBINED)
+_config = None
 
 
-def ensemble_config() -> dict:
-    """Weights and bias correction from app/ml/artifacts/ensemble.json (written by evaluate.py)."""
-    global _ensemble
-    if _ensemble is None:
-        path = ARTIFACTS / "ensemble.json"
+def combined_config() -> dict:
+    """Bias correction for the combined model, from app/ml/artifacts/combined.json (written by evaluate.py)."""
+    global _config
+    if _config is None:
+        path = ARTIFACTS / "combined.json"
         if not path.exists():
-            raise FileNotFoundError("ensemble.json not found. Run python -m app.ml.train and python -m app.ml.evaluate.")
-        _ensemble = json.loads(path.read_text())
-    return _ensemble
+            raise FileNotFoundError("combined.json not found. Run python -m app.ml.train and python -m app.ml.evaluate.")
+        _config = json.loads(path.read_text())
+    return _config
 
 
 def predict_biological_age(age: float, inputs: dict) -> dict:
     """
     age:    chronological age in years
-    inputs: {"biomarker": {"BMXBMI": 27.1, ...}, "activity": {...}}  (model column names;
-            leave a modality out if the person has no data for it)
+    inputs: {"biomarker": {"BMXBMI": 27.1, ...}, "activity": {...}}  (model column names, only the
+            values the user actually has; everything else is treated as missing)
     """
-    config = ensemble_config()
+    config = combined_config()
 
-    raw_preds, contribs = {}, {}
-    for name, values in inputs.items():
-        features = pd.DataFrame([values])
-        raw_preds[name] = _models[name].predict(features)
-        contribs[name] = _models[name].contributions(features)
+    values, source = {}, {}
+    for section, cols in inputs.items():
+        for col, v in cols.items():
+            values[col], source[col] = v, section
+    row = pd.DataFrame([values])
 
-    weights = effective_weights(raw_preds, config["weights"])
-    combined = sum(weights[n] * raw_preds[n] for n in weights)
-    biological_age = correct_age_bias(combined, age, config["bias"])
+    raw = _model.predict(row)
+    contribs = _model.contributions(row)
+    biological_age = correct_age_bias(raw, age, config["bias"])
     gap = biological_age - age
 
-    # Each factor's impact = its contribution inside its model, scaled by that model's weight.
-    # So a model with weight 0 (sleep, when activity is present) shows its factors with 0 impact:
-    # they don't move the number, but the values are still there for recommendations.
-    factors = []
-    for name, model_contribs in contribs.items():
-        for col, impact in model_contribs.items():
-            factors.append({
-                "name": FRIENDLY_NAMES.get(col, col),
-                "column": col,
-                "source": name,
-                "value": float(inputs[name][col]),
-                "impact_years": weights[name] * impact,
-            })
-    shown = [f for f in factors if f["column"] not in FIXED_TRAITS]
+    # Only show factors the user actually sent. The effect of missing values, fixed traits like
+    # sex, the average person's baseline and the age-bias correction all go into other_years.
+    shown = [{
+        "name": FRIENDLY_NAMES.get(col, col),
+        "column": col,
+        "source": source[col],
+        "value": float(v),
+        "impact_years": contribs[col],
+    } for col, v in values.items() if col not in FIXED_TRAITS]
+
+    # The most useful things the user could add for a more accurate estimate
+    missing = [api for api in KEY_INPUTS if API_TO_COLUMN[api] not in values]
+    missing += [section for section in ("activity", "sleep") if section not in inputs]
 
     return {
         "chronological_age": age,
         "predicted_biological_age": biological_age,
         "gap": gap,
         "factors": sorted(shown, key=lambda f: -abs(f["impact_years"])),
-        # gap = sum of shown impacts + this. It covers the age-bias correction, the average
-        # person's baseline, and fixed traits like sex.
-        "other_years": gap - sum(f["impact_years"] for f in shown),
-        "model_predictions": raw_preds,
-        "weights_used": weights,
+        "other_years": gap - sum(f["impact_years"] for f in shown),  # gap = sum of shown impacts + this
+        "raw_prediction": raw,
+        "missing_inputs": missing,
     }

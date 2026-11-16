@@ -1,33 +1,35 @@
-"""Request and response shapes for POST /predict. Every data section is optional, but at least one is required."""
-from typing import Dict, List, Literal, Optional
+"""Request and response shapes for POST /predict. Every section and every biomarker value is
+optional, but the request needs at least one value."""
+from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
 from app.llm.schemas import FactorContribution
+from app.ml.features import API_TO_COLUMN, BIOMARKER_FIELDS
+
+# The 40 biomarker fields, generated from features.py so names and ranges live in one place.
+# Every field is optional: send whatever the user's latest checkup included.
+_biomarker_fields: dict = {
+    api: (Optional[float], Field(None, ge=lo, le=hi, description=f"{name} ({unit})"))
+    for api, _, name, (lo, hi), unit in BIOMARKER_FIELDS
+}
+_biomarker_fields["sex"] = (Optional[Literal[1, 2]], Field(None, description="1 = male, 2 = female"))
+BiomarkerInput = create_model(
+    "BiomarkerInput",
+    __config__=ConfigDict(extra="forbid"),  # a misspelled field name is an error, not silently ignored
+    **_biomarker_fields,
+)
 
 
-class BiomarkerInput(BaseModel):
-    sex: Literal[1, 2]                                  # RIAGENDR: 1 = male, 2 = female
-    vigorous_work: Literal[1, 2]                        # PAQ605: vigorous work activity, 1 = yes, 2 = no
-    bmi: float = Field(ge=10, le=80)                    # BMXBMI, kg/m^2
-    fasting_glucose: float = Field(ge=30, le=600)       # LBXGLU, mg/dL
-    diabetes: Literal[1, 2, 3]                          # DIQ010: 1 = yes, 2 = no, 3 = borderline
-    glucose_2hr: float = Field(ge=30, le=700)           # LBXGLT, mg/dL
-    insulin: float = Field(ge=0, le=300)                # LBXIN, uU/mL
-
-    def to_model_columns(self) -> dict:
-        return {"RIAGENDR": self.sex, "PAQ605": self.vigorous_work, "BMXBMI": self.bmi,
-                "LBXGLU": self.fasting_glucose, "DIQ010": self.diabetes,
-                "LBXGLT": self.glucose_2hr, "LBXIN": self.insulin}
+def biomarker_columns(section) -> dict:
+    """NHANES column -> value, for the fields the user actually sent."""
+    return {API_TO_COLUMN[k]: v for k, v in section.model_dump().items() if v is not None}
 
 
 class ActivityInput(BaseModel):
     avg_daily_activity: float = Field(ge=0)     # MIMS units per valid minute, averaged over days
     activity_variability: float = Field(ge=0)   # std of daily activity across days
     avg_active_minutes: float = Field(ge=0, le=1440)  # minutes per day
-
-    def to_model_columns(self) -> dict:
-        return self.model_dump()
 
 
 class SleepInput(BaseModel):
@@ -36,33 +38,38 @@ class SleepInput(BaseModel):
     max_sleep_min: float = Field(ge=0, le=1440)
     std_sleep_min: float = Field(ge=0, le=1440)
 
-    def to_model_columns(self) -> dict:
-        return self.model_dump()
-
 
 class PredictRequest(BaseModel):
     age: int = Field(ge=18, le=80)   # the models were trained on adults 18-80
-    biomarker: Optional[BiomarkerInput] = None
+    biomarker: Optional[BiomarkerInput] = None  # type: ignore[valid-type]
     activity: Optional[ActivityInput] = None
     sleep: Optional[SleepInput] = None
 
+    def model_inputs(self) -> dict:
+        """{"biomarker": {column: value}, ...} with only the values that were sent."""
+        inputs = {}
+        if self.biomarker is not None:
+            cols = biomarker_columns(self.biomarker)
+            if cols:
+                inputs["biomarker"] = cols
+        if self.activity is not None:
+            inputs["activity"] = self.activity.model_dump()
+        if self.sleep is not None:
+            inputs["sleep"] = self.sleep.model_dump()
+        return inputs
+
     @model_validator(mode="after")
     def needs_some_data(self):
-        if not (self.biomarker or self.activity or self.sleep):
-            raise ValueError("Send at least one of: biomarker, activity, sleep")
+        if not self.model_inputs():
+            raise ValueError("Send at least one value in biomarker, activity or sleep")
         return self
-
-    def model_inputs(self) -> dict:
-        """{"biomarker": {column: value}, ...} for the sections that were sent."""
-        sections = {"biomarker": self.biomarker, "activity": self.activity, "sleep": self.sleep}
-        return {name: s.to_model_columns() for name, s in sections.items() if s is not None}
 
 
 class PredictionResponse(BaseModel):
     chronological_age: int
     predicted_biological_age: float
     gap: float                          # biological minus chronological; + means older
-    factors: List[FactorContribution]   # biggest impact first; sex is left out
+    factors: List[FactorContribution]   # values the user sent, biggest impact first; sex left out
     other_years: float                  # gap = sum(factor impacts) + other_years
-    model_predictions: Dict[str, float] # each model's raw prediction, before the bias correction
-    weights_used: Dict[str, float]      # each model's share of the combined prediction
+    raw_prediction: float               # the model's prediction before the age-bias correction
+    missing_inputs: List[str]           # most useful values not sent, most important first

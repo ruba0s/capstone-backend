@@ -11,7 +11,7 @@ router = APIRouter()
 def predict(req: PredictRequest):
     try:
         result = predict_biological_age(req.age, req.model_inputs())
-    except FileNotFoundError as e:  # models or ensemble.json haven't been trained yet
+    except FileNotFoundError as e:  # model or combined.json hasn't been trained yet
         raise HTTPException(status_code=503, detail=str(e))
 
     return PredictionResponse(
@@ -25,6 +25,6 @@ def predict(req: PredictRequest):
             for f in result["factors"]
         ],
         other_years=round(result["other_years"], 2),
-        model_predictions={k: round(v, 1) for k, v in result["model_predictions"].items()},
-        weights_used={k: round(v, 3) for k, v in result["weights_used"].items()},
+        raw_prediction=round(result["raw_prediction"], 1),
+        missing_inputs=result["missing_inputs"],
     )
