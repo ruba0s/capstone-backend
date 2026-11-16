@@ -9,6 +9,7 @@ Run from the repo root:  python audit_datasets.py
 """
 from itertools import combinations
 from pathlib import Path
+from app.ml.features import UNITS as BIOMARKER_UNITS
 from app.ml.registry import MIN_AGE, MODALITIES
 
 import pandas as pd
@@ -26,13 +27,7 @@ DATASETS = {name: cfg["data"] for name, cfg in MODALITIES.items()}
 # Units from the NHANES 2013-2014 documentation plus our own feature definitions.
 # Add new feature columns here so they do not show up as "unknown".
 UNITS = {
-    "RIAGENDR": "code (1 = male, 2 = female)",
-    "PAQ605": "code (1 = yes, 2 = no)",
-    "BMXBMI": "kg/m^2",
-    "LBXGLU": "mg/dL",
-    "DIQ010": "code (1 = yes, 2 = no, 3 = borderline)",
-    "LBXGLT": "mg/dL",
-    "LBXIN": "uU/mL",
+    **BIOMARKER_UNITS,  # the 40 biomarker features, from app/ml/features.py
     "avg_daily_activity": "MIMS units per valid minute",
     "activity_variability": "MIMS units (std of daily activity)",
     "avg_active_minutes": "minutes per day",
