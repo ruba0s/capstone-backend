@@ -4,7 +4,7 @@ Compare every trained model on exactly the same people.
 train.py reports each model's test MAE on that model's own test people, and the groups differ
 (different sizes, different ages), so the numbers are not directly comparable. This keeps only
 people who are in the test split of EVERY trained model and reports, on that identical group:
-each model's MAE, a guess-the-average baseline, and the combined (ensemble) result.
+each model's MAE, a guess-the-average baseline, the weighted average, and the combined model.
 
 Run after training and evaluating (needs app/ml/artifacts/*_preds.csv and ensemble.json):
     python compare_fair.py
@@ -16,7 +16,7 @@ import pandas as pd
 from sklearn.metrics import mean_absolute_error
 
 from app.ml.ensemble import weighted_average
-from app.ml.registry import ARTIFACTS, ID_COL, MODALITIES, preds_path
+from app.ml.registry import ARTIFACTS, COMBINED, ID_COL, MODALITIES, preds_path
 
 MIN_PEOPLE = 100  # below this the comparison is too noisy to trust
 
@@ -50,12 +50,16 @@ def main():
         weights = {n: w for n, w in ens["weights"].items() if n in table}
         combined = pd.Series(
             [weighted_average(r.to_dict(), weights) for _, r in table.iterrows()], index=table.index)
-        rows.append(("combined", mean_absolute_error(age, combined)))
+        rows.append(("weighted average", mean_absolute_error(age, combined)))
         # Deliberately NOT reporting MAE after the age-bias correction: the correction uses each
         # person's real age, so it makes MAE look much better than the model really is (even a
         # guess-the-average model would score 0). Use it only for the gap, and check the slope.
     else:
-        print("(no ensemble.json found, run python -m app.ml.evaluate to add the combined rows)")
+        print("(no ensemble.json found, run python -m app.ml.evaluate to add the weighted-average row)")
+
+    if preds_path(COMBINED).exists():  # the single model /predict uses
+        comb = pd.read_csv(preds_path(COMBINED)).query("split == 'test'").set_index(ID_COL)
+        rows.append(("combined model (/predict)", mean_absolute_error(age, comb.loc[common, "pred"])))
 
     print(f"\n{'model':<30}{'MAE (years)':>12}{'vs guessing':>14}")
     for name, mae in rows:

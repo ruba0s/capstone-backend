@@ -1,7 +1,8 @@
 """Compare the trained models, ensemble them, and check age bias.
 
 Run after training:  python -m app.ml.evaluate
-Writes app/ml/artifacts/ensemble.json and plots in reports/figures/.
+Writes app/ml/artifacts/ensemble.json (weighted average of the separate models),
+app/ml/artifacts/combined.json (the combined model /predict uses), and plots in reports/figures/.
 """
 import json
 
@@ -14,7 +15,7 @@ from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error
 
 from app.ml.ensemble import correct_age_bias, weighted_average
-from app.ml.registry import ARTIFACTS, ID_COL, MODALITIES, REPORTS, preds_path
+from app.ml.registry import ARTIFACTS, COMBINED, ID_COL, MODALITIES, REPORTS, preds_path
 
 MIN_OVERLAP = 200  # people needed in every dataset before weights are learned from data
 FIG_DIR = REPORTS / "figures"
@@ -68,6 +69,42 @@ def plot(df, label, pred_col):
     plt.close(fig)
 
 
+def fit_bias(train_rows, pred_col):
+    """Fit gap = intercept + slope * age on training people (out-of-fold predictions)."""
+    slope, intercept = np.polyfit(train_rows["age"], train_rows[pred_col] - train_rows["age"], 1)
+    return {"intercept": float(intercept), "slope": float(slope)}
+
+
+def evaluate_combined(same_people):
+    """The single model trained on all features: its bias correction, and a fair comparison
+    with the weighted average on the same test people (those in every separate dataset)."""
+    if not preds_path(COMBINED).exists():
+        print("\n(no combined model yet: run python -m app.ml.train combined)")
+        return
+    df = pd.read_csv(preds_path(COMBINED))
+    tr, te = df[df.split == "train"], df[df.split == "test"].copy()
+    bias = fit_bias(tr, "pred")
+    te["corrected"] = [correct_age_bias(p, a, bias) for p, a in zip(te["pred"], te["age"])]
+    test_mae = mean_absolute_error(te["age"], te["pred"])
+    before = np.polyfit(te["age"], te["pred"] - te["age"], 1)[0]
+    after = np.polyfit(te["age"], te["corrected"] - te["age"], 1)[0]
+
+    print("\n=== Combined model (the one /predict uses) ===")
+    print(f"MAE, everyone:                {test_mae:.2f}  (n={len(te)})")
+    same = te.set_index(ID_COL).join(same_people.set_index(ID_COL)["ensemble"], how="inner")
+    if len(same):
+        print(f"Same {len(same)} people as the weighted average: combined "
+              f"{mean_absolute_error(same['age'], same['pred']):.2f} vs weighted average "
+              f"{mean_absolute_error(same['age'], same['ensemble']):.2f}")
+    print(f"Age-bias slope: {before:.2f} before correction -> {after:.2f} after (0 = no bias)")
+    plot(te, "combined", "pred")
+    plot(te, "combined corrected", "corrected")
+
+    with open(ARTIFACTS / "combined.json", "w") as f:
+        json.dump({"bias": bias, "test_mae": float(test_mae)}, f, indent=2)
+    print(f"Saved {ARTIFACTS.name}/combined.json")
+
+
 def main():
     preds = load_predictions()
     names = list(preds)
@@ -100,8 +137,7 @@ def main():
 
     # Bias correction: fit on training people (out-of-fold predictions), check on test people
     train_rows, test_rows = wide[wide.split == "train"], wide[wide.split == "test"].copy()
-    slope, intercept = np.polyfit(train_rows["age"], train_rows["ensemble"] - train_rows["age"], 1)
-    bias = {"intercept": float(intercept), "slope": float(slope)}
+    bias = fit_bias(train_rows, "ensemble")
     test_rows["corrected"] = [correct_age_bias(p, a, bias) for p, a in zip(test_rows["ensemble"], test_rows["age"])]
 
     print("\n=== Ensemble (test set) ===")
@@ -121,6 +157,8 @@ def main():
         json.dump({"weights": weights, "weight_method": method, "bias": bias,
                    "test_mae": {**test_mae, "ensemble": float(ens_mae)}}, f, indent=2)
     print(f"\nSaved {ARTIFACTS.name}/ensemble.json and plots in reports/figures/")
+
+    evaluate_combined(full)
 
 
 if __name__ == "__main__":
