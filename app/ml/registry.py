@@ -18,6 +18,10 @@ MODALITIES = {
     "sleep": {"data": PROCESSED / "sleep.csv", "features": None},
 }
 
+# One model trained on all three datasets joined by participant ID (missing sections left empty).
+# This is the model /predict uses (keeping the three separate models just for comparison for now)
+COMBINED = "combined"
+
 MIN_AGE = 18  # activity and sleep are adults only, so biomarker is filtered to match
 
 NON_FEATURES = {ID_COL, TARGET_COL, "age", "age_group"}  # age_group is derived from age (leak)
