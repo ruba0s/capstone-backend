@@ -5,3 +5,7 @@ scikit-learn
 python-dotenv
 pydantic
 anthropic
+shap
+matplotlib
+pytest
+httpx

@@ -1,25 +1,30 @@
-from fastapi import APIRouter
-from app.schemas.biomarker import BiomarkerInput, PredictionResponse
-from app.ml.model import bioage_model
-import pandas as pd
+from fastapi import APIRouter, HTTPException
+
+from app.llm.schemas import FactorContribution
+from app.ml.predictor import predict_biological_age
+from app.schemas.prediction import PredictionResponse, PredictRequest
 
 router = APIRouter()
 
-@router.post("/predict", response_model=PredictionResponse)
-def predict(input_data: BiomarkerInput):
-    features = pd.DataFrame([{
-        "systolic_bp": input_data.systolic_bp,
-        "diastolic_bp": input_data.diastolic_bp,
-        "cholesterol": input_data.cholesterol,
-        "bmi": input_data.bmi,
-        "glucose": input_data.glucose,
-    }])
 
-    predicted_age = bioage_model.predict(features)
-    gap = predicted_age - input_data.age
+@router.post("/predict", response_model=PredictionResponse)
+def predict(req: PredictRequest):
+    try:
+        result = predict_biological_age(req.age, req.model_inputs())
+    except FileNotFoundError as e:  # model or combined.json hasn't been trained yet
+        raise HTTPException(status_code=503, detail=str(e))
 
     return PredictionResponse(
-        chronological_age=input_data.age,
-        predicted_biological_age=round(predicted_age, 1),
-        gap=round(gap, 1),
+        chronological_age=req.age,
+        predicted_biological_age=round(result["predicted_biological_age"], 1),
+        gap=round(result["gap"], 1),
+        factors=[
+            FactorContribution(name=f["name"], value=round(f["value"], 2),
+                               impact_years=round(f["impact_years"], 2) + 0.0,  # + 0.0 turns -0.0 into 0.0
+                               source=f["source"])
+            for f in result["factors"]
+        ],
+        other_years=round(result["other_years"], 2),
+        raw_prediction=round(result["raw_prediction"], 1),
+        missing_inputs=result["missing_inputs"],
     )
