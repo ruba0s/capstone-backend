@@ -1,6 +1,6 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.api.routes import predict, explain, recommendations
+from app.api.routes import analyze, predict, explain, recommendations
 
 app = FastAPI(title="BioAge API")
 
@@ -14,6 +14,7 @@ app.add_middleware(
 app.include_router(predict.router, tags=["prediction"])
 app.include_router(explain.router, tags=["explanation"])
 app.include_router(recommendations.router, tags=["recommendations"])
+app.include_router(analyze.router, tags=["analysis"])
 
 @app.get("/")
 def root():
