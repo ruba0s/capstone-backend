@@ -1,6 +1,6 @@
-# BioAge Backend (Team 3, Wearable Health Detectives)
+# Vitae Backend (Team 3)
 
-The backend for **Wearable Health Detectives**, our CS 4485 capstone. It predicts a person's **biological age** from three kinds of health data (blood and body measurements, wrist-device activity, and sleep) and returns everything the mobile app needs: the predicted age, the factors behind it, a plain-English explanation, and habit suggestions.
+The backend for **Vitae**, our CS 4485 capstone. It predicts a person's **biological age** from three kinds of health data (blood and body measurements, wrist-device activity, and sleep) and returns everything the mobile app needs: the predicted age, the factors behind it, a plain-English explanation, and habit suggestions.
 
 The frontend (React Native / Expo) lives in a separate repository: https://github.com/malnaami1/Wearable-Health-Detective
 
@@ -63,7 +63,7 @@ capstone-backend/
 
 ## Requirements
 
-- **OS:** macOS or Linux (developed on macOS).
+- **OS:** macOS, Linux or Windows (developed on macOS).
 - **Python:** 3.9 or newer. Developed on Python 3.9.6 and also run on 3.13.
 - **Disk/RAM:** a few hundred MB; training takes a few minutes on a laptop.
 - **Libraries** (`requirements.txt`): fastapi, uvicorn, pandas, scikit-learn, python-dotenv, pydantic, anthropic, shap, matplotlib, pytest, httpx. Versions we developed with: fastapi 0.128.8, uvicorn 0.39.0, pandas 2.3.3, numpy 2.0.2, scikit-learn 1.6.1, shap 0.49.1, pydantic 2.13.5, anthropic 0.125.0, matplotlib 3.9.4. The code also runs on newer releases (checked with scikit-learn 1.9.1, pandas 3.0.5 and fastapi 0.167.0).
@@ -78,9 +78,10 @@ cd capstone-backend
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env        # then edit .env (see below)
-mkdir -p data/raw data/processed
+cp .env.example .env        # then add the model API key and name `claude-sonnet-5-5` to .envmkdir -p data/raw data/processed
 ```
+
+On Windows (PowerShell), use `py -m venv venv`, `venv\Scripts\activate`, `copy .env.example .env` and `mkdir data\raw, data\processed` instead. The rest of the commands are the same.
 
 `.env` settings:
 
@@ -133,12 +134,12 @@ Open http://localhost:8000/docs for interactive documentation. A health check at
 |---|---|
 | `POST /analyze` | **The one the app uses.** Same input as `/predict`; returns `prediction`, `explanation` and `recommendations`. |
 | `POST /predict` | Biological age, gap, factors, and the most useful missing inputs. |
-| `POST /explain` | Plain-English explanation of a prediction (LLM, with fallback text). |
-| `POST /recommendations` | Habit suggestions for a prediction. |
+| `POST /explain` | Plain-English explanation of a prediction (LLM, with fallback text). Takes `chronological_age`, `predicted_biological_age` and `factors`, not raw measurements. |
+| `POST /recommendations` | Habit suggestions for a prediction. Takes the `/predict` response as `prediction`, plus the `activity` and `sleep` sections that were sent (both optional). |
 
 ### Input
 
-`age` (18 to 80) is required. Send at least one of `biomarker`, `activity` or `sleep`. Every biomarker field is optional (40 fields; names, units and allowed ranges are listed in `app/ml/features.py` and `/docs`). An enabled `activity` or `sleep` section needs all of its fields. Unknown field names and out-of-range values are rejected with HTTP 422.
+`age` (18 to 80) is required. Send at least one of `biomarker`, `activity` or `sleep`. Every biomarker field is optional (40 fields; names, units and allowed ranges are listed in `app/ml/features.py` and `/docs`). An `activity` or `sleep` section, if sent, needs all of its fields. Out-of-range values, missing activity/sleep fields and unknown field names inside `biomarker` are rejected with HTTP 422 (unknown names inside `activity` or `sleep`, or at the top level, are ignored).
 
 ```bash
 curl -s -X POST http://localhost:8000/analyze -H "Content-Type: application/json" -d '{
@@ -153,8 +154,9 @@ curl -s -X POST http://localhost:8000/analyze -H "Content-Type: application/json
 ```
 prediction:
   chronological_age, predicted_biological_age, gap (+ means older)
-  factors: [{name, value, impact_years, source}]   biggest impact first
-  other_years, raw_prediction (before bias correction)
+  factors: [{name, value, impact_years, source}]   only the values you sent, biggest impact first; sex is left out
+  other_years: gap = sum of factor impacts + other_years (missing values, sex, the average baseline and the bias correction)
+  raw_prediction (before bias correction)
   missing_inputs: values that would most improve the estimate
 explanation: short plain-English text
 recommendations: [{title, detail, frequency}]
@@ -164,7 +166,7 @@ Errors: **422** for invalid or empty input, **503** if the trained models are mi
 
 ## Testing and reproduction
 
-**API tests** (need the trained models from the steps above):
+**API tests** (need the trained models from the steps above). They cover `/predict` only; `/analyze`, `/explain` and `/recommendations` have no automated tests yet:
 
 ```bash
 python -m pytest tests -v
@@ -184,7 +186,7 @@ python compare_fair.py
 - `evaluate` prints the combined model's test MAE and the age-bias slope before and after correction.
 - `compare_fair.py` scores every model on exactly the same people. This is the fair comparison to quote, because each model's own test set differs in size and age mix.
 - The split is fixed by participant ID (20% test), so reruns use the same people.
-- Our reported combined-model MAE is about **7.8 years**, compared with about 12 years before the expanded biomarker data (Weeks 12 and 13). Your exact number comes from `combined.json` after training.
+- Our reported combined-model MAE is about **7.8 years**, compared with about 12 years before the expanded biomarker data. Your exact number comes from `combined.json` after training.
 - Do not quote an error "after bias correction": the correction uses each person's true age, so it makes the error look better than it really is. Use it only to remove the age trend.
 
 `python audit_datasets.py` regenerates `reports/dataset_audit.md` (participants, age range and missing values for each dataset).
@@ -196,7 +198,7 @@ python compare_fair.py
 - **Not clinical.** The target is chronological age, so "biological age" is an estimate and has not been validated against health outcomes. Factor impacts show model associations, not causes. Not medical advice.
 - **Sleep adds little.** Sleep alone is barely better than guessing the average age and contributes little to the combined model. It is kept as an input mainly for habit suggestions. Sleep values are estimated by an algorithm from a wrist device, not self-reported.
 - **Activity and sleep inputs** must be in the same units as the NHANES-derived features (MIMS units per valid minute; minutes of sleep per day averaged over 4 or more days), which today's consumer wearables do not report directly.
-- **LLM dependence.** Explanations and habit wording need an Anthropic key and internet access. Without them (or on any API error) the backend returns fallback text and rule-based habits, so the app still works.
+- **LLM dependence.** Explanations and habit wording need an Anthropic key and internet access. Without them (or on any API error) the backend still responds: `/explain` returns a one-line statement of the gap, and `/recommendations` returns the rule-chosen habits with their built-in wording, so the app still works but the text is less personal.
 - **CORS** allows only `http://localhost:3000` and `http://localhost:5173` (web preview). Add other origins in `app/main.py` if you serve a web build elsewhere.
 - **No authentication or storage.** The API keeps no user data and has no login; do not deploy it publicly as is.
 - **Unused or legacy files.** `clean_sleep.py` (old self-reported sleep hours), `inspect_activity.py`, the older models `bioage_model.pkl` and `MODEL_PATH` in `app/config.py` are not used by the current pipeline.
