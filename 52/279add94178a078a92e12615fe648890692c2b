@@ -1,0 +1,15 @@
+app/main.py
+  h_e8f9fc0e2c6ba9 9
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "1.6.9",
+  "base_commit_sha": "52279add94178a078a92e12615fe648890692c2b",
+  "branch": "main",
+  "prompts": {},
+  "humans": {
+    "h_e8f9fc0e2c6ba9": {
+      "author": "alishbaj <103146018+alishbaj@users.noreply.github.com>"
+    }
+  }
+}
